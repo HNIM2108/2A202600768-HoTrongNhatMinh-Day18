@@ -87,20 +87,55 @@ def chunk_semantic(text: str, threshold: float = SEMANTIC_THRESHOLD,
     Split text by sentence similarity — nhóm câu cùng chủ đề.
     Tốt hơn basic vì không cắt giữa ý.
     """
-    # TODO: Implement semantic chunking
-    # 1. from sentence_transformers import SentenceTransformer
-    #    from numpy import dot
-    #    from numpy.linalg import norm
-    # 2. metadata = metadata or {}
-    # 3. Split text thành sentences: re.split(r'(?<=[.!?])\s+|\n\n', text)
-    # 4. model = SentenceTransformer("all-MiniLM-L6-v2")
-    #    embeddings = model.encode(sentences)
-    # 5. cosine_sim(a, b) = dot(a, b) / (norm(a) * norm(b) + 1e-9)
-    # 6. Duyệt từ sentence[1]:
-    #      - sim(embedding[i-1], embedding[i]) < threshold → tách chunk mới
-    #      - else: gộp vào chunk hiện tại
-    # 7. Return [Chunk(text=joined_group, metadata={..., "strategy": "semantic"})]
-    return []
+    from sentence_transformers import SentenceTransformer
+    from numpy import dot
+    from numpy.linalg import norm
+
+    metadata = metadata or {}
+    
+    # 3. Tách văn bản thành các câu dựa trên regex của đề bài
+    sentences = re.split(r'(?<=[.!?])\s+|\n\n', text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    
+    if not sentences:
+        return []
+
+    # 4. Khởi tạo model embedding cục bộ
+    model = SentenceTransformer("all-MiniLM-L6-v2")
+    embeddings = model.encode(sentences)
+    
+    chunks = []
+    current_group = [sentences[0]]
+    current_embedding = embeddings[0]
+
+    # 6. Duyệt từ câu thứ 2 trở đi để so sánh độ tương đồng với câu liền trước
+    for i in range(1, len(sentences)):
+        prev_emb = embeddings[i - 1]
+        curr_emb = embeddings[i]
+        
+        # 5. Công thức tính Cosine Similarity toán học theo đề bài
+        similarity = dot(prev_emb, curr_emb) / (norm(prev_emb) * norm(curr_emb) + 1e-9)
+        
+        if similarity < threshold:
+            # Lưu nhóm câu hiện tại thành một Chunk
+            joined_text = " ".join(current_group).strip()
+            chunks.append(Chunk(
+                text=joined_text, 
+                metadata={**metadata, "chunk_index": len(chunks), "strategy": "semantic"}
+            ))
+            current_group = [sentences[i]]
+        else:
+            current_group.append(sentences[i])
+            
+    # Thêm nhóm câu cuối cùng còn sót lại
+    if current_group:
+        joined_text = " ".join(current_group).strip()
+        chunks.append(Chunk(
+            text=joined_text, 
+            metadata={**metadata, "chunk_index": len(chunks), "strategy": "semantic"}
+        ))
+        
+    return chunks
 
 
 # ─── Strategy 2: Hierarchical Chunking ──────────────────
@@ -112,20 +147,58 @@ def chunk_hierarchical(text: str, parent_size: int = HIERARCHICAL_PARENT_SIZE,
     """
     Parent-child hierarchy: retrieve child (precision) → return parent (context).
     Đây là default recommendation cho production RAG.
-
-    Returns:
-        (parents, children) — mỗi child có parent_id link đến parent.
     """
-    # TODO: Implement hierarchical chunking
-    # 1. metadata = metadata or {}
-    # 2. Split text bằng "\n\n" → paragraphs
-    # 3. Gộp paragraphs thành parent chunks (mỗi parent ≤ parent_size chars):
-    #      pid = f"parent_{len(parents)}"
-    #      parents.append(Chunk(text=..., metadata={..., "chunk_type": "parent", "parent_id": pid}))
-    # 4. Mỗi parent → split thành children (mỗi child ≤ child_size chars):
-    #      children.append(Chunk(text=..., metadata={..., "chunk_type": "child"}, parent_id=pid))
-    # 5. return (parents, children)
-    return ([], [])
+    metadata = metadata or {}
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    
+    parents = []
+    children = []
+    
+    # 3. Gộp các paragraph thành các parent chunks (mỗi parent ≤ parent_size ký tự)
+    current_parent_text = ""
+    parent_texts = []
+    
+    for para in paragraphs:
+        if len(current_parent_text) + len(para) + 2 > parent_size and current_parent_text:
+            parent_texts.append(current_parent_text.strip())
+            current_parent_text = ""
+        current_parent_text += para + "\n\n"
+        
+    if current_parent_text.strip():
+        parent_texts.append(current_parent_text.strip())
+        
+    # Tạo đối tượng Chunk cho các Parent và băm nhỏ xuống Child tương ứng
+    for p_idx, p_text in enumerate(parent_texts):
+        pid = f"parent_{len(parents)}"
+        parents.append(Chunk(
+            text=p_text, 
+            metadata={**metadata, "chunk_type": "parent", "parent_id": pid, "chunk_index": p_idx}
+        ))
+        
+        # 4. Chia nhỏ khối parent hiện tại thành các children chunks (mỗi child ≤ child_size ký tự)
+        # Sử dụng phương pháp sliding window hoặc split theo từ/ký tự thô đảm bảo ≤ child_size
+        current_child_text = ""
+        words = p_text.split(" ")
+        parent_children_texts = []
+        
+        for word in words:
+            if len(current_child_text) + len(word) + 1 > child_size and current_child_text:
+                parent_children_texts.append(current_child_text.strip())
+                current_child_text = ""
+            current_child_text += word + " "
+            
+        if current_child_text.strip():
+            parent_children_texts.append(current_child_text.strip())
+            
+        # Thêm các child chunk vào danh sách tổng kèm theo liên kết parent_id
+        for c_idx, c_text in enumerate(parent_children_texts):
+            children.append(Chunk(
+                text=c_text,
+                metadata={**metadata, "chunk_type": "child", "chunk_index": len(children)},
+                parent_id=pid
+            ))
+            
+    return (parents, children)
 
 
 # ─── Strategy 3: Structure-Aware Chunking ────────────────
@@ -136,14 +209,41 @@ def chunk_structure_aware(text: str, metadata: dict | None = None) -> list[Chunk
     Parse markdown headers → chunk theo logical structure.
     Giữ nguyên tables, code blocks, lists — không cắt giữa chừng.
     """
-    # TODO: Implement structure-aware chunking
-    # 1. metadata = metadata or {}
-    # 2. sections = re.split(r'(^#{1,3}\s+.+$)', text, flags=re.MULTILINE)
-    # 3. Duyệt sections:
-    #      - Nếu match header (^#{1,3}\s+): lưu header hiện tại, tạo chunk cho content trước đó
-    #      - Else: gộp vào content hiện tại
-    # 4. Return [Chunk(text=header+content, metadata={..., "section": header, "strategy": "structure"})]
-    return []
+    metadata = metadata or {}
+    # 2. Tách text theo các dòng tiêu đề Markdown từ H1 đến H3
+    parts = re.split(r'(^#{1,3}\s+.+$)', text, flags=re.MULTILINE)
+    
+    chunks = []
+    current_header = "Intro"  # Bối cảnh mặc định ban đầu khi chưa gặp Header nào
+    current_content = ""
+    
+    # 3. Duyệt qua các phần tử sau khi split
+    for part in parts:
+        if not part:
+            continue
+        # Nếu phần này khớp cấu trúc của một Header
+        if re.match(r'^#{1,3}\s+', part):
+            if current_content.strip():
+                # Tạo chunk cho khối content của header trước đó
+                full_text = f"{current_header}\n{current_content.strip()}" if current_header else current_content.strip()
+                chunks.append(Chunk(
+                    text=full_text,
+                    metadata={**metadata, "section": current_header, "strategy": "structure", "chunk_index": len(chunks)}
+                ))
+            current_header = part.strip()
+            current_content = ""
+        else:
+            current_content += part
+
+    # Thêm section cuối cùng của văn bản
+    if current_content.strip():
+        full_text = f"{current_header}\n{current_content.strip()}" if current_header else current_content.strip()
+        chunks.append(Chunk(
+            text=full_text,
+            metadata={**metadata, "section": current_header, "strategy": "structure", "chunk_index": len(chunks)}
+        ))
+        
+    return chunks
 
 
 # ─── A/B Test: Compare All Strategies ────────────────────

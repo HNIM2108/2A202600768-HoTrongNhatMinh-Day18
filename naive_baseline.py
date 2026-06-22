@@ -15,6 +15,11 @@ from src.m4_eval import load_test_set, evaluate_ragas, save_report
 from config import NAIVE_COLLECTION
 
 
+from dataclasses import dataclass
+
+os.environ["HF_TRUST_REMOTE_CODE"] = "True"
+os.environ["TRANSFORMERS_ALLOW_FORCE_UNSAFE_TORCH_LOAD"] = "1"
+
 def main():
     print("=" * 60)
     print("BASIC RAG BASELINE")
@@ -47,7 +52,7 @@ def main():
         if llm_client and contexts:
             try:
                 context_str = "\n\n".join(contexts)
-                resp = llm_client.chat.completions.create(model="gpt-4o-mini", messages=[
+                resp = llm_client.chat.completions.create(model="gemini-3.1-flash-lite", messages=[
                     {"role": "system", "content": "Trả lời CHỈ dựa trên context. Nếu không có → nói 'Không tìm thấy.'"},
                     {"role": "user", "content": f"Context:\n{context_str}\n\nCâu hỏi: {item['question']}"},
                 ])
